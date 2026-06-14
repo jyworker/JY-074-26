@@ -34,10 +34,18 @@ package org.jfree.chart3d.renderer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import java.awt.Color;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.jfree.chart3d.TestUtils;
 import org.jfree.chart3d.data.Range;
 
@@ -78,6 +86,82 @@ public class GradientColorScaleTest {
         GradientColorScale gcs2 = (GradientColorScale) TestUtils.serialized(
                 gcs1);
         assertTrue(gcs1.equals(gcs2));
+    }
+
+    @Test
+    public void testConcurrentValueToColor() throws Exception {
+        int threadCount = 16;
+        int iterationsPerThread = 1000;
+        GradientColorScale gcs = new GradientColorScale(new Range(0.0, 1.0), 
+                Color.YELLOW, Color.RED);
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        CountDownLatch doneLatch = new CountDownLatch(threadCount);
+        AtomicInteger nullCount = new AtomicInteger(0);
+        AtomicInteger exceptionCount = new AtomicInteger(0);
+        List<Future<?>> futures = new ArrayList<>();
+        for (int t = 0; t < threadCount; t++) {
+            futures.add(executor.submit(() -> {
+                try {
+                    startLatch.await();
+                    for (int i = 0; i < iterationsPerThread; i++) {
+                        double value = Math.random();
+                        Color c = gcs.valueToColor(value);
+                        if (c == null) {
+                            nullCount.incrementAndGet();
+                        }
+                    }
+                } catch (Exception e) {
+                    exceptionCount.incrementAndGet();
+                } finally {
+                    doneLatch.countDown();
+                }
+            }));
+        }
+        startLatch.countDown();
+        doneLatch.await();
+        executor.shutdown();
+        assertEquals(0, nullCount.get(), "valueToColor() returned null");
+        assertEquals(0, exceptionCount.get(), "valueToColor() threw exception");
+        for (Future<?> f : futures) {
+            f.get();
+        }
+    }
+
+    @Test
+    public void testConcurrentAllIndices() throws Exception {
+        int threadCount = 8;
+        GradientColorScale gcs = new GradientColorScale(new Range(0.0, 1.0), 
+                Color.BLUE, Color.WHITE);
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        CountDownLatch doneLatch = new CountDownLatch(threadCount);
+        AtomicInteger nullCount = new AtomicInteger(0);
+        AtomicInteger exceptionCount = new AtomicInteger(0);
+        for (int t = 0; t < threadCount; t++) {
+            executor.submit(() -> {
+                try {
+                    startLatch.await();
+                    for (int i = 0; i < gcs.getSampleCount(); i++) {
+                        double value = (double) i / gcs.getSampleCount();
+                        Color c = gcs.valueToColor(value);
+                        if (c == null) {
+                            nullCount.incrementAndGet();
+                        }
+                        assertNotNull(c);
+                    }
+                } catch (Exception e) {
+                    exceptionCount.incrementAndGet();
+                } finally {
+                    doneLatch.countDown();
+                }
+            });
+        }
+        startLatch.countDown();
+        doneLatch.await();
+        executor.shutdown();
+        assertEquals(0, nullCount.get(), "valueToColor() returned null");
+        assertEquals(0, exceptionCount.get(), "valueToColor() threw exception");
     }
 
 }

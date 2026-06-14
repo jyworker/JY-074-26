@@ -33,6 +33,9 @@
 package org.jfree.chart3d.renderer;
 
 import java.awt.Color;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.jfree.chart3d.data.Range;
 import org.jfree.chart3d.internal.Args;
@@ -56,8 +59,8 @@ public class GradientColorScale extends AbstractColorScale
     /** The color at the high end of the value range. */
     private final Color highColor;
     
-    /** Storage for the color samples. */
-    private final Color[] colors;
+    /** Storage for the color samples, thread-safe with lazy initialization. */
+    private transient AtomicReferenceArray<Color> colors;
 
     /**
      * Creates a new instance with the specified value range and colors.
@@ -74,7 +77,7 @@ public class GradientColorScale extends AbstractColorScale
         Args.nullNotPermitted(highColor, "highColor");
         this.lowColor = lowColor;
         this.highColor = highColor;
-        this.colors = new Color[255];
+        this.colors = new AtomicReferenceArray<>(255);
     }
 
     /**
@@ -101,7 +104,7 @@ public class GradientColorScale extends AbstractColorScale
      * @return The number of samples. 
      */
     public int getSampleCount() {
-        return this.colors.length;
+        return this.colors.length();
     }
 
     /**
@@ -121,18 +124,38 @@ public class GradientColorScale extends AbstractColorScale
             return valueToColor(r.getMax());
         }
         double fraction = getRange().percent(value);
-        int i = Math.min((int) (fraction * this.colors.length), 
-                this.colors.length - 1);
-        if (this.colors[i] == null) {
+        int i = Math.min((int) (fraction * this.colors.length()), 
+                this.colors.length() - 1);
+        Color c = this.colors.get(i);
+        if (c == null) {
             float[] lrgba = this.lowColor.getRGBComponents(null);
             float[] hrgba = this.highColor.getRGBComponents(null);
             float p = (float) fraction;
-            this.colors[i] = new Color(lrgba[0] * (1 - p) + hrgba[0] * p,
+            Color computed = new Color(lrgba[0] * (1 - p) + hrgba[0] * p,
                     lrgba[1] * (1 - p) + hrgba[1] * p,
                     lrgba[2] * (1 - p) + hrgba[2] * p,
                     lrgba[3] * (1 - p) + hrgba[3] * p);
+            if (!this.colors.compareAndSet(i, null, computed)) {
+                c = this.colors.get(i);
+            } else {
+                c = computed;
+            }
         }
-        return this.colors[i];
+        return c;
+    }
+    
+    /**
+     * Provides serialization support.
+     *
+     * @param stream  the input stream.
+     *
+     * @throws IOException  if there is an I/O error.
+     * @throws ClassNotFoundException  if there is a classpath problem.
+     */
+    private void readObject(ObjectInputStream stream)
+            throws IOException, ClassNotFoundException {
+        stream.defaultReadObject();
+        this.colors = new AtomicReferenceArray<>(255);
     }
     
     /**
